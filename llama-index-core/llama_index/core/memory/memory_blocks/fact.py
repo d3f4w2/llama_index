@@ -1,5 +1,6 @@
 import re
 from typing import Any, List, Optional, Union
+from xml.sax.saxutils import escape
 
 from llama_index.core.base.llms.types import ChatMessage
 from llama_index.core.bridge.pydantic import Field, field_validator
@@ -133,9 +134,12 @@ class FactExtractionMemoryBlock(BaseMemoryBlock[str]):
         prompt_messages = self.fact_extraction_prompt_template.format_messages(
             existing_facts=existing_facts_text,
         )
+        conversation_message = self._format_conversation_message(messages)
 
         # Get the facts extraction
-        response = await self.llm.achat(messages=[*messages, *prompt_messages])
+        response = await self.llm.achat(
+            messages=[conversation_message, *prompt_messages]
+        )
 
         # Parse the XML response to extract facts
         facts_text = response.message.content or ""
@@ -156,7 +160,9 @@ class FactExtractionMemoryBlock(BaseMemoryBlock[str]):
                 existing_facts=existing_facts_text,
                 max_facts=self.max_facts,
             )
-            response = await self.llm.achat(messages=[*messages, *prompt_messages])
+            response = await self.llm.achat(
+                messages=[conversation_message, *prompt_messages]
+            )
             condensed_facts = self._parse_facts_xml(response.message.content or "")
 
             # The condensed response replaces the fact list wholesale, so only
@@ -164,6 +170,17 @@ class FactExtractionMemoryBlock(BaseMemoryBlock[str]):
             # unparsable response would silently wipe the stored facts.
             if condensed_facts:
                 self.facts = condensed_facts
+
+    def _format_conversation_message(self, messages: List[ChatMessage]) -> ChatMessage:
+        """Convert provider-specific history into provider-safe text."""
+        conversation = ["<conversation>"]
+        for message in messages:
+            content = escape(message.content or "")
+            conversation.append(
+                f'<message role="{message.role.value}">{content}</message>'
+            )
+        conversation.append("</conversation>")
+        return ChatMessage(content="\n".join(conversation))
 
     def _parse_facts_xml(self, xml_text: str) -> List[str]:
         """Parse facts from XML format."""

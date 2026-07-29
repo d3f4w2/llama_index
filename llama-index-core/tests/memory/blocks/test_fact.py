@@ -6,7 +6,12 @@ from llama_index.core.memory.memory_blocks.fact import (
     DEFAULT_FACT_EXTRACT_PROMPT,
     DEFAULT_FACT_CONDENSE_PROMPT,
 )
-from llama_index.core.base.llms.types import ChatMessage, MessageRole
+from llama_index.core.base.llms.types import (
+    ChatMessage,
+    MessageRole,
+    TextBlock,
+    ToolCallBlock,
+)
 from llama_index.core.base.llms.types import ChatResponse
 from llama_index.core.llms import MockLLM
 
@@ -23,6 +28,29 @@ class MyMockLLM(MockLLM):
         response = self._responses[self._index]
         self._index += 1
         return response
+
+
+class TextOnlyMockLLM(MockLLM):
+    """Mock an LLM provider that rejects native tool blocks without tool config."""
+
+    def __init__(self):
+        super().__init__()
+        self._received_messages: List[ChatMessage] = []
+
+    async def achat(self, messages: List[ChatMessage], **kwargs) -> ChatResponse:
+        self._received_messages = messages
+        if any(
+            not isinstance(block, TextBlock)
+            for message in messages
+            for block in message.blocks
+        ):
+            raise ValueError("tool blocks require provider tool configuration")
+        return ChatResponse(
+            message=ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="<facts><fact>The lookup returned 42</fact></facts>",
+            )
+        )
 
 
 @pytest.fixture
@@ -111,6 +139,37 @@ async def test_aput_with_empty_messages():
 
     await memory_block.aput([])
     assert memory_block.facts == []
+
+
+@pytest.mark.asyncio
+async def test_aput_serializes_tool_history_before_auxiliary_llm_call():
+    """Tool history must not leak provider-native tool blocks into extraction."""
+    llm = TextOnlyMockLLM()
+    memory_block = FactExtractionMemoryBlock(llm=llm)
+    messages = [
+        ChatMessage(
+            role=MessageRole.ASSISTANT,
+            blocks=[
+                ToolCallBlock(
+                    tool_call_id="call-1",
+                    tool_name="lookup",
+                    tool_kwargs={"query": "answer"},
+                )
+            ],
+        ),
+        ChatMessage(role=MessageRole.TOOL, content="The lookup returned 42"),
+    ]
+
+    await memory_block.aput(messages)
+
+    assert memory_block.facts == ["The lookup returned 42"]
+    assert len(llm._received_messages) == 2
+    assert all(
+        isinstance(block, TextBlock)
+        for message in llm._received_messages
+        for block in message.blocks
+    )
+    assert "The lookup returned 42" in (llm._received_messages[0].content or "")
 
 
 @pytest.mark.asyncio
